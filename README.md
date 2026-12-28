@@ -1,12 +1,18 @@
 # pi-slopchop
 
-`/slopchop` and `/diff` open a terminal-native review and annotation surface for Pi.
+Review a diff inside Pi, mark what to **fix** or **discuss**, and turn your comments into a follow-up prompt. Open the review with `/slopchop` or `/diff`.
 
-It is inspired by Mario Zechner's [pi-diff-review](https://github.com/badlogic/pi-diff-review).
+This is a fork of [Rob Zolkos’s pi-slopchop](https://github.com/robzolkos/pi-slopchop), inspired by Mario Zechner’s [pi-diff-review](https://github.com/badlogic/pi-diff-review).
 
-It lets you stop after an agent turn, walk the diff inside Pi, add fast line/file/whole-change annotations, and send that feedback back to the agent as a clean prompt in the editor.
+![Slopchop reviewing its own diff with whole-review and file notes, a FIX on an added line, and DISCUSS comments on a deletion and a range](docs/inline-review.png)
 
-The goal is simple: keep terminal-based review within Pi, keep annotations precise, and make it easy to separate **things that should change** from **things you want explained or discussed**.
+## Why this fork looks different
+
+Upstream gives comments their own pane, even before you write one. On a narrow terminal that leaves little room for code. This fork keeps the file list beside the diff and puts feedback next to the code it refers to.
+
+- **Read and write in place.** The screenshot shows how placement signals scope: `ALL` sits above both columns, `FILE` below the filename, and line comments directly under the code. The question about lines 169–176 appears once, at the end of the range. Press `m` for the comments list or `[` / `]` to jump between visible comments. There’s no separate pane to hide with `h`.
+- **Use the terminal for the review.** One full-screen frame, a compact line-number gutter and a single shortcut row leave more room for code. At 80 columns, the file list takes 20 and the diff gets 53, including its gutter. Below 70 columns, `Tab` switches between full-width views instead of stacking short panes.
+- **Show the ends of long lines.** Wrapping starts on so you can read an entire change without widening the terminal. Press `w` if you prefer one screen row per source line.
 
 ## Summary
 
@@ -37,8 +43,10 @@ The review UI does **not** auto-send the prompt. It stages the next message for 
 
 ### Install
 
+Install this fork from GitHub for the layout shown above. The npm package `pi-slopchop` installs upstream instead. Use only one at a time because both register the same commands.
+
 ```bash
-pi install npm:pi-slopchop
+pi install git:github.com/jvanlier/pi-slopchop
 ```
 
 Then restart Pi or run `/reload`.
@@ -96,7 +104,7 @@ Configure the shortcut with `globalShortcut` in `~/.pi/agent/extensions/slopchop
 If you want speed, use template shortcuts on a selected diff line:
 
 - press `t`
-- press a shortcut key from the right panel
+- press a shortcut key from the template overlay
 
 That creates a templated annotation instantly. If you want to refine it afterwards, press `e` on that same line.
 
@@ -170,22 +178,27 @@ That keeps pure discussion prompts strict, and avoids unnecessary instructions w
 
 ### Navigation and commenting
 
+Files appear on the left and the diff on the right. Below 70 columns, only the focused pane is visible: `Enter` opens the diff and `Esc` returns to Files. `Tab` switches panes at any width.
+
+Line comments and their editors appear under the code, once at the end of a range. File comments appear below the diff header and whole-review notes below the scope tabs. Long file and review notes show a preview; use `l` or `a` to open the full note. Moving through code skips comment rows.
+
 #### Global
 
 - `1 / 2 / 3` — switch scope
 - mouse wheel — scroll the pane under the cursor
-- `Tab` / `Shift+Tab` — cycle focus forward / backward
+- `Tab` / `Shift+Tab` — switch between Files and Diff
 - `/` — search files in the navigator
-- `?` — toggle help in the right sidebar
-- `w` — toggle wrapping
+- `?` — toggle help; scroll with `↑↓` or `j/k`
+- `w` — toggle line wrapping (on by default)
 - `v` — toggle unified / side-by-side diff view
 - `u` — toggle unchanged context in diff scopes
-- `h` — hide/show the comments pane
+- `[` / `]` — jump to the previous/next visible line comment in this file
+- `m` — open/close the comments list
 - `s` — insert the generated prompt into the editor
 - `Esc` — request review exit; confirms before discarding draft feedback
 - `Ctrl+C` — request review exit with the same confirmation flow
 
-#### Navigator
+#### Files
 
 - `↑↓` or `j/k` — move between files
 - `Ctrl+d` / `Ctrl+u` — move down / up by half a pane
@@ -216,14 +229,11 @@ That keeps pure discussion prompts strict, and avoids unnecessary instructions w
 
 Opening a source location in `$EDITOR` returns you to the review UI when the editor exits and keeps your draft feedback available for submission.
 
-Side-by-side diff view keeps review in one Diff panel. The left column shows deleted/old lines, the right column shows added/new lines, and replacement rows align old and new text on the same visual row. The active side is shown with the selected cell highlight, the active column header, and the selected-side status text. Line comments attach to the selected side and line number.
+Side-by-side diff view keeps review in one Diff panel. The left column shows deleted/old lines, the right column shows added/new lines, and replacement rows align old and new text on the same visual row. The selected cell and active column header are highlighted. Each comment appears in the column it belongs to, with a `FIX` or `DISCUSS` label.
 
-Line comment markers in the diff gutter:
+#### Comments list (`m`)
 
-- `●` = `FIX`
-- `◆` = `DISCUSS`
-
-#### Comments panel
+- `Esc` — return to the diff
 
 - `↑↓` or `j/k` — move through saved comments
 - `Ctrl+d` / `Ctrl+u` — move down / up by half a pane
@@ -244,7 +254,7 @@ Template shortcut mode is for very fast line comments.
 
 When you press `t` on a selected diff line:
 
-- the right sidebar switches to a shortcut panel
+- a template overlay opens
 - shortcuts are grouped under `DISCUSS` and `FIX`
 - pressing one shortcut key applies that comment immediately
 

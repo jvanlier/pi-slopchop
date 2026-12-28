@@ -2,7 +2,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { buildStructuredDiff } from "../diff.js";
 import type { DiffReviewComment, ReviewFile, ReviewState } from "../types.js";
-import { buildCommentPanelEmptyStateLines, buildCommentPanelTextLines, buildDisplayRows, buildEditorLaunchCommand, buildFooterLines, buildHelpPanelLines, buildSideBySideDisplayRows, formatFocusStatus, formatPaneTitle, formatSelectedLineTargetLabel, getCancelAction, getDraftCommentCount, getEditorLineForTarget, getHalfPageStep, getPaneLayout, getRelatedFileMarker, getRelatedFilePaths, getSideBySidePairedLineTarget, getStackedPaneLayout, parseMouseWheelInput, renderCenteredOverlay, shouldStackPanes } from "../ui/review-app.js";
+import { buildCommentPanelEmptyStateLines, buildCommentPanelTextLines, buildDisplayRows, buildEditorLaunchCommand, buildFooterLines, buildHelpPanelLines, buildSideBySideDisplayRows, formatFocusStatus, formatPaneTitle, formatSelectedLineTargetLabel, getCancelAction, getDraftCommentCount, getEditorLineForTarget, getHalfPageStep, getPaneLayout, getRelatedFileMarker, getRelatedFilePaths, getSideBySidePairedLineTarget, parseMouseWheelInput, renderCenteredOverlay, ReviewApp } from "../ui/review-app.js";
 
 function makeFile(path: string, flags?: Partial<ReviewFile>): ReviewFile {
   return {
@@ -121,32 +121,63 @@ describe("getHalfPageStep", () => {
 });
 
 describe("pane layout", () => {
-  it("gives the diff pane the comments width when comments are hidden", () => {
-    const shown = getPaneLayout(100, false);
-    const hidden = getPaneLayout(100, true);
-
-    expect(hidden.commentsWidth).toBe(0);
-    expect(hidden.navigatorWidth).toBe(shown.navigatorWidth);
-    expect(hidden.diffWidth).toBeGreaterThan(shown.diffWidth);
+  it("keeps two columns from 70 cells and caps the file list", () => {
+    expect(getPaneLayout(70, true)).toEqual({ navigatorWidth: 20, diffWidth: 43 });
+    expect(getPaneLayout(80, false)).toEqual({ navigatorWidth: 20, diffWidth: 53 });
+    expect(getPaneLayout(160, false)).toEqual({ navigatorWidth: 27, diffWidth: 126 });
+    expect(getPaneLayout(69, true)).toEqual({ navigatorWidth: 65, diffWidth: 0 });
+    expect(getPaneLayout(69, false)).toEqual({ navigatorWidth: 0, diffWidth: 65 });
   });
 
-  it("stacks panes below the desktop width breakpoint", () => {
-    expect(shouldStackPanes(99)).toBe(true);
-    expect(shouldStackPanes(100)).toBe(false);
-  });
-
-  it("allocates stacked pane heights with more room for the diff", () => {
-    expect(getStackedPaneLayout(11, false)).toEqual({
-      navigatorHeight: 3,
-      diffHeight: 5,
-      commentsHeight: 3,
+  it("edits inline and keeps comments attached while switching widths and views", async () => {
+    const app = new ReviewApp({ terminal: { rows: 26, write() {} } }, plainTheme as any, () => {}, {
+      files: [makeFile("test-file.md", { inGitDiff: true })], repoRoot: ".", commentShortcuts: [], notify() {},
+      loadFileContents: async () => ({ originalContent: "", modifiedContent: "first\nsecond\nthird\n" }),
+      loadSubmoduleReviewData: async () => ({ repoRoot: ".", files: [] }),
     });
-
-    expect(getStackedPaneLayout(9, true)).toEqual({
-      navigatorHeight: 3,
-      diffHeight: 6,
-      commentsHeight: 0,
-    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const screen = (width = 80) => {
+      const lines = app.render(width);
+      expect(lines).toHaveLength(26);
+      expect(lines.every(line => visibleWidth(line) === width)).toBe(true);
+      return lines.join("\n");
+    };
+    expect(screen()).toContain("1 + first");
+    expect(screen(60)).not.toContain("first");
+    expect(screen(60)).toContain("Tab focus · Enter open · a all");
+    app.handleInput("\t");
+    expect(screen(60)).toContain("Tab focus · f fix · d discuss · a all");
+    app.handleInput("f");
+    expect(screen(60)).toContain("Tab intent · Enter save");
+    for (const key of "Rename this.\r") app.handleInput(key);
+    expect(screen()).toMatch(/first.*\n.*FIX.*Rename this\..*\n.*second/);
+    expect(screen(60)).toContain("Tab focus · e edit · x delete · a all");
+    app.handleInput("m");
+    const comments = screen(120);
+    expect(comments).toContain("Rename this.");
+    expect(comments).not.toContain("slopchop");
+    expect(comments).not.toContain("Files (1)");
+    app.handleInput("\x1b");
+    expect(screen(120)).toContain("1 + first");
+    app.handleInput("?");
+    const help = screen(120);
+    expect(help).toContain("Help · ↑↓ scroll");
+    expect(help).not.toContain("Files (1)");
+    app.handleInput("?");
+    app.handleInput("]");
+    app.handleInput("v");
+    expect(screen(120)).toContain("Rename this.");
+    app.handleInput("v");
+    app.handleInput("j");
+    app.handleInput("\x1b[1;2B");
+    for (const key of "dWhy both?\r") app.handleInput(key);
+    expect(screen()).toMatch(/third.*\n.*L2–3.*DISCUSS.*Why both/);
+    expect(screen().match(/Why both/g)).toHaveLength(1);
+    for (const key of "lPer file\raWhole review\r") app.handleInput(key);
+    expect(screen(60)).toMatch(/ALL.*Whole review[\s\S]*FILE.*Per file[\s\S]*first/);
+    app.handleInput("\x1b");
+    expect(screen(60)).toContain("Files (1)");
+    app.dispose();
   });
 });
 
@@ -257,16 +288,15 @@ describe("focused panel feedback", () => {
 
 describe("action and shortcut help rendering", () => {
   it("keeps the persistent footer concise and panel-scoped", () => {
-    const lines = buildFooterLines(plainTheme as any, "Tab focus • / search • ? help • 1/2/3 scopes • h hide comments • o open in $EDITOR • s submit • Esc exit", 80);
+    const lines = buildFooterLines(plainTheme as any, "Tab focus · / search · ? help · 1/2/3 scopes · a all · o open in $EDITOR · s submit · Esc exit", 80);
 
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).not.toContain("navigator:");
-    expect(lines[1]).not.toContain("diff:");
-    expect(lines[1]).not.toContain("comments:");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Tab focus");
+    expect(lines[0]).not.toContain("…");
     expect(lines.every((line) => visibleWidth(line) <= 80)).toBe(true);
   });
 
-  it("wraps full help text to the comments sidebar width", () => {
+  it("wraps full help text to the overlay width", () => {
     const lines = buildHelpPanelLines(plainTheme as any, 24, [
       { id: "explain-added", key: "e", label: "explain", intent: "discuss", side: "added", text: "Explain what this code is doing." },
     ], "/home/user/.pi/agent/extensions/slopchop.json");

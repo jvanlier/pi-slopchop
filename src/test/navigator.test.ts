@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { shortenNavigatorPath } from "../ui/review-app.js";
+import { navigatorLabel, shortenNavigatorPath } from "../ui/review-app.js";
 
 describe("navigator path shortening", () => {
+  it("distinguishes repeated filenames even when the immediate parent is identical", () => {
+    const paths = ["src/api/shared/index.ts", "src/ui/shared/index.ts"];
+    expect(paths.map(path => navigatorLabel(path, 14, paths))).toEqual(["api/index.ts", "ui/index.ts"]);
+  });
+
   it("keeps short paths intact", () => {
     expect(shortenNavigatorPath("src/index.ts", 20)).toBe("src/index.ts");
   });
