@@ -6,8 +6,6 @@ import { adjustStructuredDiffContext, buildStructuredDiff, type StructuredDiff, 
 import {
   clampSelectedLineTarget,
   createInitialReviewState,
-  cycleFocus,
-  cycleFocusBackward,
   deleteComment,
   ensureActiveFile,
   extendSelectedLineTarget,
@@ -101,7 +99,7 @@ interface MousePaneLayout {
 
 const SEARCHABLE_SCOPES: ReviewScope[] = ["git-diff", "last-commit", "all-files"];
 const DEFAULT_CONTEXT_LINES = 3;
-const STACKED_LAYOUT_MAX_WIDTH = 99;
+const SINGLE_PANE_BELOW = 70;
 const GO_BACK_SHORTCUT = "b";
 
 function formatFrameLabel(repoRoot: string): string {
@@ -162,51 +160,13 @@ export function getHalfPageStep(visibleRows: number): number {
   return Math.max(1, Math.floor(visibleRows / 2));
 }
 
-export function shouldStackPanes(frameInnerWidth: number): boolean {
-  return frameInnerWidth <= STACKED_LAYOUT_MAX_WIDTH;
-}
-
-export function getPaneLayout(frameInnerWidth: number, commentsHidden: boolean): { navigatorWidth: number; diffWidth: number; commentsWidth: number } {
-  const navigatorWidth = Math.max(24, Math.min(36, Math.floor(frameInnerWidth * 0.26)));
-  if (commentsHidden) {
-    return {
-      navigatorWidth,
-      diffWidth: Math.max(24, frameInnerWidth - navigatorWidth - 1),
-      commentsWidth: 0,
-    };
+export function getPaneLayout(width: number, filesFocused: boolean) {
+  const inner = width - 2 - MODAL_INNER_PADDING_X * 2;
+  if (width < SINGLE_PANE_BELOW) {
+    return { navigatorWidth: filesFocused ? inner : 0, diffWidth: filesFocused ? 0 : inner };
   }
-
-  const commentsWidth = Math.max(24, Math.min(36, Math.floor(frameInnerWidth * 0.27)));
-  return {
-    navigatorWidth,
-    commentsWidth,
-    diffWidth: Math.max(24, frameInnerWidth - navigatorWidth - commentsWidth - 2),
-  };
-}
-
-export function getStackedPaneLayout(bodyHeight: number, commentsHidden: boolean): { navigatorHeight: number; diffHeight: number; commentsHeight: number } {
-  const safeBodyHeight = Math.max(commentsHidden ? 6 : 9, Math.floor(bodyHeight));
-  const minimums = commentsHidden ? [3, 3] : [3, 3, 3];
-  const weights = commentsHidden ? [1, 2] : [1, 2, 1];
-  const heights = [...minimums];
-  let remaining = safeBodyHeight - heights.reduce((sum, height) => sum + height, 0);
-
-  while (remaining > 0) {
-    let selectedIndex = 0;
-    for (let index = 1; index < weights.length; index += 1) {
-      if (heights[index]! / weights[index]! < heights[selectedIndex]! / weights[selectedIndex]!) {
-        selectedIndex = index;
-      }
-    }
-    heights[selectedIndex]! += 1;
-    remaining -= 1;
-  }
-
-  return {
-    navigatorHeight: heights[0]!,
-    diffHeight: heights[1]!,
-    commentsHeight: commentsHidden ? 0 : heights[2]!,
-  };
+  const navigatorWidth = Math.max(20, Math.min(27, Math.floor(inner * 0.2)));
+  return { navigatorWidth, diffWidth: inner - navigatorWidth - 3 };
 }
 
 export type MouseWheelDirection = "up" | "down";
@@ -385,6 +345,19 @@ export function shortenNavigatorPath(path: string, maxWidth: number): string {
   return truncateToWidth(baseName, safeWidth, "…", false);
 }
 
+export function navigatorLabel(path: string, width: number, visiblePaths: string[]): string {
+  const short = shortenNavigatorPath(path, width);
+  const parts = path.split("/");
+  const name = parts.pop()!;
+  if (!parts.length || path === short) return short;
+  const matches = visiblePaths.filter(other => other !== path && other.endsWith(`/${name}`));
+  if (!matches.length) return short;
+  const directory = parts.reverse().find((part, i) => matches.every(other => other.split("/").at(-2 - i) !== part));
+  if (!directory) return short;
+  const prefix = truncateToWidth(directory, Math.max(3, width - visibleWidth(name) - 1), "…", false);
+  return truncateToWidth(`${prefix}/${name}`, width, "…", false);
+}
+
 export function formatPaneTitle(title: string, focused: boolean): string {
   return focused ? `▶ ${title}` : title;
 }
@@ -416,8 +389,8 @@ function renderBox(title: string, width: number, height: number, theme: Theme, l
   return [top, ...body, bottom];
 }
 
-const MODAL_INNER_PADDING_X = 2;
-const MODAL_INNER_PADDING_Y = 1;
+const MODAL_INNER_PADDING_X = 1;
+const MODAL_INNER_PADDING_Y = 0;
 
 function renderOuterFrame(
   width: number,
@@ -454,7 +427,7 @@ function renderOuterFrame(
   return [top, ...body, bottom];
 }
 
-const FOOTER_ACTION_HINT = "Tab focus • / search • ? help/actions • v diff view • s submit • Esc exit";
+
 
 const HELP_KEY_SECTIONS = [
   {
@@ -462,19 +435,19 @@ const HELP_KEY_SECTIONS = [
     lines: [
       "1/2/3 switch review scope",
       "Tab / Shift+Tab cycle focus",
-      "/ search files • ? toggle help",
-      "w wrap lines • v toggle diff view",
+      "/ search files · ? toggle help",
+      "w wrap lines · v toggle diff view",
       "u toggle unchanged context",
-      "h hide/show comments • s submit",
-      "Esc exit review • Ctrl+C exit alias",
+      "a whole-review note · s submit",
+      "Esc exit review · Ctrl+C exit alias",
     ],
   },
   {
     title: "Navigation",
     lines: [
       "navigator: ↑↓/j/k files",
-      "Ctrl+d/u half-page • gg/G top/bottom",
-      "r related filter • Enter focus diff",
+      "Ctrl+d/u half-page · gg/G top/bottom",
+      "r related filter · Enter focus diff",
     ],
   },
   {
@@ -483,26 +456,27 @@ const HELP_KEY_SECTIONS = [
       "diff: ↑↓/j/k lines",
       "Shift+↑↓ extend range",
       "←/→ choose side in side-by-side view",
-      "Ctrl+d/u half-page • gg/G top/bottom",
+      "Ctrl+d/u half-page · gg/G top/bottom",
       "n/p next/previous hunk",
-      "t templates • o open in $EDITOR",
-      "f fix line • d/c discuss line",
-      "e edit • x delete • l file • a all",
+      "t templates · o open in $EDITOR",
+      "f fix line · d/c discuss line",
+      "e edit · x delete · l file",
     ],
   },
   {
     title: "Comments",
     lines: [
-      "comments: ↑↓/j/k comments",
-      "Ctrl+d/u half-page • gg/G top/bottom",
-      "e/Enter edit • d delete",
+      "[ / ] previous/next line comment",
+      "m comments list · ↑↓/j/k comments",
+      "Ctrl+d/u half-page · gg/G top/bottom",
+      "e/Enter edit · d delete",
     ],
   },
   {
     title: "Editor",
     lines: [
       "Tab toggle intent",
-      "Enter save • Shift+Enter newline",
+      "Enter save · Shift+Enter newline",
       "Esc cancel",
     ],
   },
@@ -535,17 +509,16 @@ export function buildCommentPanelEmptyStateLines(theme: Theme, width: number): s
 }
 
 export function buildFooterLines(theme: Theme, promptStatus: string, frameInnerWidth: number): string[] {
-  return [
-    truncateToWidth(theme.fg("dim", promptStatus), frameInnerWidth, "…", false),
-    truncateToWidth(theme.fg("dim", FOOTER_ACTION_HINT), frameInnerWidth, "…", false),
-  ];
+  const hints = promptStatus.split(" · ");
+  while (hints.length > 1 && visibleWidth(hints.join(" · ")) > frameInnerWidth) hints.pop();
+  return [truncateToWidth(theme.fg("dim", hints.join(" · ")), frameInnerWidth, "…", false)];
 }
 
 export function buildHelpPanelLines(theme: Theme, width: number, activeShortcuts: CommentShortcut[], configPath: string): string[] {
   const lines: string[] = [];
   const contentWidth = Math.max(1, width - 2);
 
-  pushWrappedText(lines, theme, "? toggle help • Esc close", contentWidth, "muted");
+  pushWrappedText(lines, theme, "? toggle help · Esc close", contentWidth, "muted");
 
   for (const section of HELP_KEY_SECTIONS) {
     lines.push("");
@@ -813,7 +786,7 @@ function getCommentableLineTargets(diff: StructuredDiff): ReviewLineTarget[] {
   return targets;
 }
 
-class ReviewApp {
+export class ReviewApp {
   focused = false;
 
   private repoRoot: string;
@@ -827,9 +800,9 @@ class ReviewApp {
   private searchBuffer = "";
   private shortcutMode = false;
   private helpMode = false;
+  private helpScroll = 0;
   private diffViewMode: DiffViewMode = "unified";
   private confirmCancel = false;
-  private commentsHidden = false;
   private externalEditorOpen = false;
   private editTarget: EditTarget | null = null;
   private editor: Editor;
@@ -957,21 +930,21 @@ class ReviewApp {
   private getCachedRenderedDiffLines(
     width: number,
     wrapLines: boolean,
-    rowKind: DisplayRow["kind"],
+    gutter: string,
     tone: DiffTone,
     contentText: string,
     isSelected: boolean,
   ): string[] {
-    const key = `${width}\u001f${wrapLines ? "wrap" : "nowrap"}\u001f${rowKind}\u001f${tone}\u001f${isSelected ? 1 : 0}\u001f${contentText}`;
+    const key = `${width}\u001f${wrapLines ? "wrap" : "nowrap"}\u001f${gutter}\u001f${tone}\u001f${isSelected ? 1 : 0}\u001f${contentText}`;
     const cached = this.renderedDiffLineCache.get(key);
     if (cached != null) return cached;
 
-    const wrapped = wrapAnsiText(contentText, Math.max(1, width - 2), wrapLines);
-    const rendered = wrapped.map((line) => {
-      const paddedLine = padLine(line, Math.max(1, width - 2));
+    const indent = visibleWidth(gutter);
+    const wrapped = wrapAnsiText(contentText, Math.max(1, width - indent), wrapLines);
+    const rendered = wrapped.map((line, i) => {
+      const paddedLine = padLine((i ? " ".repeat(indent) : gutter) + line, width);
       if (isSelected) return this.theme.bg("selectedBg", paddedLine);
-      if (rowKind === "added" || rowKind === "removed") return applyLineBackground(this.theme, paddedLine, tone);
-      return paddedLine;
+      return applyLineBackground(this.theme, paddedLine, tone);
     });
 
     if (this.renderedDiffLineCache.size > 5000) this.renderedDiffLineCache.clear();
@@ -1307,7 +1280,11 @@ class ReviewApp {
   }
 
   private openEditor(target: EditTarget): void {
-    this.commentsHidden = false;
+    if (this.state.focus === "comments") this.state = setFocus(this.state, "diff");
+    if (target.kind === "line" && this.state.hideUnchanged && !this.getVisibleLineTargets(target.fileId, target.scope)
+      .some(line => line.side === target.side && line.line === target.endLine)) {
+      this.state = toggleHideUnchanged(this.state);
+    }
     this.editTarget = target;
     this.editor.setText(target.initialBody);
     this.syncCursorMode();
@@ -1561,7 +1538,6 @@ class ReviewApp {
     }
 
     this.confirmCancel = true;
-    this.commentsHidden = false;
     this.helpMode = false;
     this.shortcutMode = false;
     this.requestRender();
@@ -1632,7 +1608,6 @@ class ReviewApp {
       this.requestRender();
       return;
     }
-    this.commentsHidden = false;
     this.helpMode = false;
     this.confirmCancel = false;
     this.shortcutMode = true;
@@ -1646,7 +1621,7 @@ class ReviewApp {
 
   private toggleHelpMode(): void {
     this.helpMode = !this.helpMode;
-    if (this.helpMode) this.commentsHidden = false;
+    this.helpScroll = 0;
     this.requestRender();
   }
 
@@ -1670,22 +1645,7 @@ class ReviewApp {
     return true;
   }
 
-  private toggleCommentsPane(): void {
-    this.commentsHidden = !this.commentsHidden;
-    if (this.commentsHidden) this.helpMode = false;
-    if (this.commentsHidden && this.state.focus === "comments") {
-      this.state = setFocus(this.state, "diff");
-    }
-    this.requestRender();
-  }
-
-  private cycleVisibleFocus(backward = false): void {
-    if (!this.commentsHidden) {
-      this.state = backward ? cycleFocusBackward(this.state) : cycleFocus(this.state);
-      this.requestRender();
-      return;
-    }
-
+  private cycleVisibleFocus(): void {
     const nextFocus = this.state.focus === "navigator" ? "diff" : "navigator";
     this.state = setFocus(this.state, nextFocus);
     this.requestRender();
@@ -1759,6 +1719,24 @@ class ReviewApp {
     this.requestRender();
   }
 
+  private jumpComment(direction: 1 | -1): void {
+    const { activeFileId: id, activeScope: scope } = this.state;
+    if (!id) return;
+    const targets = this.getVisibleLineTargets(id, scope);
+    const current = getSelectedLineTarget(this.state, id, scope);
+    const index = targets.findIndex(t => t.side === current?.side && t.line === current.line);
+    for (let step = 1; step <= targets.length; step++) {
+      const target = targets[(index + direction * step + targets.length * 2) % targets.length]!;
+      const note = getLineComment(this.state, id, scope, target.side, target.line);
+      if (!note || target.line !== (note.endLine ?? note.startLine)) continue;
+      this.state = setSelectedLineTarget(setFocus(this.state, "diff"), id, scope, { ...target, endLine: note.startLine ?? target.line });
+      this.requestRender();
+      return;
+    }
+    this.setMessage("No line comments in this view.");
+    this.requestRender();
+  }
+
   private moveCommentSelection(delta: number): void {
     const items = getCommentPanelItems(this.state, this.state.activeFileId, this.state.activeScope);
     this.state = moveSelectedCommentIndex(this.state, items.length, delta);
@@ -1798,7 +1776,8 @@ class ReviewApp {
     const event = parseMouseWheelInput(data);
     if (event == null) return false;
 
-    const pane = this.getPaneAtMousePosition(event.col, event.row);
+    if (this.editTarget || this.helpMode || this.shortcutMode || this.confirmCancel) return true;
+    const pane = this.state.focus === "comments" ? "comments" : this.getPaneAtMousePosition(event.col, event.row);
     if (pane == null) return true;
 
     const delta = event.direction === "down" ? 1 : -1;
@@ -1812,7 +1791,7 @@ class ReviewApp {
       this.moveDiffSelection(delta);
       return true;
     }
-    if (pane === "comments" && !this.commentsHidden) {
+    if (pane === "comments") {
       this.state = setFocus(this.state, "comments");
       this.moveCommentSelection(delta);
       return true;
@@ -1870,6 +1849,7 @@ class ReviewApp {
 
   handleInput(data: string): void {
     if (this.externalEditorOpen) return;
+    this.message = null;
     if (this.handleMouseWheel(data)) return;
 
     if (this.editTarget != null) {
@@ -1926,19 +1906,36 @@ class ReviewApp {
     }
 
     if (data === "?") { this.toggleHelpMode(); return; }
-    if (this.helpMode && matchesKey(data, Key.escape)) { this.helpMode = false; this.requestRender(); return; }
+    if (this.helpMode) {
+      if (matchesKey(data, Key.escape)) this.toggleHelpMode();
+      if (data === "j" || matchesKey(data, Key.down)) this.helpScroll++;
+      if (data === "k" || matchesKey(data, Key.up)) this.helpScroll = Math.max(0, this.helpScroll - 1);
+      this.requestRender();
+      return;
+    }
+    if (data === "m" || (this.state.focus === "comments" && matchesKey(data, Key.escape))) {
+      this.state = setFocus(this.state, this.state.focus === "comments" ? "diff" : "comments");
+      this.requestRender();
+      return;
+    }
+    if (data === "[" || data === "]") {
+      this.jumpComment(data === "]" ? 1 : -1);
+      return;
+    }
+    if (this.lastWidth < SINGLE_PANE_BELOW && this.state.focus === "diff" && matchesKey(data, Key.escape)) {
+      this.cycleVisibleFocus();
+      return;
+    }
 
     if (data === "1") { this.setScope("git-diff"); return; }
     if (data === "2") { this.setScope("last-commit"); return; }
     if (data === "3") { this.setScope("all-files"); return; }
-    if (matchesKey(data, Key.shift("tab"))) { this.cycleVisibleFocus(true); return; }
-    if (matchesKey(data, Key.tab)) { this.cycleVisibleFocus(); return; }
+    if (matchesKey(data, Key.shift("tab")) || matchesKey(data, Key.tab)) { this.cycleVisibleFocus(); return; }
     if (data === "g") { this.pendingVimSequence = "g"; return; }
     if (data === "G") { this.jumpToBoundary("end"); return; }
     if (data === "/") { this.openSearch(); return; }
     if (data.toLowerCase() === GO_BACK_SHORTCUT && this.navigateBackFromSubmodule()) { return; }
     if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) { this.requestCancel(); return; }
-    if (data === "h") { this.toggleCommentsPane(); return; }
     if (data === "w") { this.state = setWrapLines(this.state, !this.state.wrapLines); this.requestRender(); return; }
     if (data === "v") { this.toggleDiffViewMode(); return; }
     if (data === "u") { this.state = toggleHideUnchanged(this.state); this.ensureLineSelection(); this.requestRender(); return; }
@@ -2081,21 +2078,21 @@ class ReviewApp {
     const relatedAnchor = this.relatedFilterAnchorFile();
     const relatedSuffix = relatedAnchor == null ? "" : ` • related to ${shortenNavigatorPath(relatedAnchor.path, 24)}`;
     const titleSuffix = this.searchMode ? ` (${this.searchBuffer || "…"})` : this.state.searchQuery ? ` (${this.state.searchQuery})` : "";
-    lines.push(this.theme.fg("muted", `${files.length} file${files.length === 1 ? "" : "s"}${titleSuffix}${relatedSuffix}`));
-    lines.push("");
+    lines.push(...this.columnHeader(`Files (${files.length})${titleSuffix}${relatedSuffix}`, width, this.state.focus === "navigator"));
 
     if (files.length === 0) {
       lines.push(this.theme.fg("warning", "No files in this scope."));
       lines.push(this.theme.fg("dim", "Try another scope or clear search."));
-      return renderBox("Navigator", width, height, this.theme, lines, this.state.focus === "navigator");
+      return lines;
     }
 
-    const maxBody = Math.max(1, height - 4);
+    const maxBody = Math.max(1, height - 2);
     this.navigatorPageSize = maxBody;
     const activeIndex = Math.max(0, files.findIndex((file) => file.id === this.state.activeFileId));
     if (activeIndex < this.navigatorScroll) this.navigatorScroll = activeIndex;
     if (activeIndex >= this.navigatorScroll + maxBody) this.navigatorScroll = activeIndex - maxBody + 1;
     const visible = files.slice(this.navigatorScroll, this.navigatorScroll + maxBody);
+    const visiblePaths = visible.map(file => file.path);
     const activeFile = this.activeFile();
     const relationSource = relatedAnchor ?? activeFile;
     const relatedFilterActive = relatedAnchor != null;
@@ -2109,50 +2106,59 @@ class ReviewApp {
         : this.theme.fg(active || !relatedFilterActive ? "accent" : "muted", relationMarker);
       const status = this.theme.fg(active || (!relatedFilterActive && related) ? "accent" : "muted", getStatusLabel(file, this.state.activeScope));
       const count = getFileCommentCount(this.state, file.id, this.state.activeScope);
-      const changeMarker = getChangeCountLabel(this.theme, file, this.state.activeScope);
-      const commentMarker = count > 0 ? this.theme.fg("success", ` ${count}●`) : this.theme.fg("dim", "  ·");
+      const commentMarker = count > 0 ? this.theme.fg("success", ` ${count}●`) : "";
       const submoduleMarker = isSubmoduleReviewFile(file, this.state.activeScope) ? this.theme.fg(active ? "accent" : "muted", " ↗") : "";
       const prefixText = `${prefix} ${status} `;
-      const pathWidth = Math.max(1, width - 2 - visibleWidth(prefixText) - visibleWidth(changeMarker) - visibleWidth(commentMarker) - visibleWidth(submoduleMarker));
-      const shortenedPath = shortenNavigatorPath(file.path, pathWidth);
+      const pathWidth = Math.max(1, width - visibleWidth(prefixText) - visibleWidth(commentMarker) - visibleWidth(submoduleMarker));
+      const shortenedPath = navigatorLabel(file.path, pathWidth, visiblePaths);
       const pathText = active || (!relatedFilterActive && related)
         ? this.theme.fg("accent", shortenedPath)
         : this.theme.fg("text", shortenedPath);
-      lines.push(`${prefixText}${pathText}${submoduleMarker}${changeMarker}${commentMarker}`);
+      lines.push(`${prefixText}${pathText}${submoduleMarker}${commentMarker}`);
     }
 
-    return renderBox("Navigator", width, height, this.theme, lines, this.state.focus === "navigator");
+    return lines;
   }
 
-  private renderSideBySideCellLines(cell: SideBySideCell | null, width: number, language: string | undefined, selected: boolean, fileId: string): string[] {
-    if (cell == null) return [" ".repeat(Math.max(1, width))];
+  private columnHeader(title: string, width: number, focused: boolean): string[] {
+    return [this.theme.fg(focused ? "accent" : "muted", title), this.theme.fg(focused ? "accent" : "borderMuted", "─".repeat(width))];
+  }
 
-    const lineComment = getLineComment(this.state, fileId, this.state.activeScope, cell.side, cell.lineNumber);
-    const lineLabel = String(cell.lineNumber).padStart(4, " ");
+  private inlineNote(width: number, label: string, intent: CommentIntent, body: string, editing: boolean): string[] {
+    const bar = this.theme.fg(intent === "fix" ? "success" : "warning", "┃ ");
+    const title = `${label ? `${label} ` : ""}${getIntentBadge(this.theme, intent)}`;
+    if (editing) return [bar + title, ...this.editor.render(width - 2).map(line => bar + line)];
+    return wrapAnsiText(`${title}  ${body}`, width - 2, true).map(line => bar + line);
+  }
+
+  private lineNote(fileId: string, side: ReviewLineTarget["side"], line: number, width: number, indent: number): string[] {
+    const edit = this.editTarget;
+    const editing = edit?.kind === "line" && edit.side === side && edit.endLine === line;
+    const note = editing ? edit : getLineComment(this.state, fileId, this.state.activeScope, side, line);
+    if (!note || (note.endLine ?? note.startLine) !== line) return [];
+    const label = note.startLine === line ? "" : `L${note.startLine}–${line}`;
+    return this.inlineNote(width - indent, label, note.intent, "body" in note ? note.body : "", editing)
+      .map(text => " ".repeat(indent) + text);
+  }
+
+  private renderCell(cell: SideBySideCell | null, width: number, language: string | undefined, selected: boolean, fileId: string, digits: number): string[] {
+    if (cell == null) return [" ".repeat(width)];
+    const lineLabel = String(cell.lineNumber).padStart(digits);
     const gutterLine = this.theme.fg("borderMuted", lineLabel);
     const gutterSign = cell.sign === "+"
       ? this.theme.fg("success", cell.sign)
       : cell.sign === "-"
         ? this.theme.fg("error", cell.sign)
         : this.theme.fg("toolDiffContext", cell.sign);
-    const commentIndicator = lineComment == null
-      ? " "
-      : lineComment.intent === "fix"
-        ? this.theme.fg("success", "●")
-        : this.theme.fg("warning", "◆");
-    const highlightedCode = this.getCachedHighlightedCode(cell.tone, cell.text, language);
-    const contentText = `${gutterLine} ${gutterSign} ${commentIndicator} ${highlightedCode}`;
-
-    return wrapAnsiText(contentText, Math.max(1, width), this.state.wrapLines).map((line) => {
-      const paddedLine = padLine(line, Math.max(1, width));
-      if (selected) return this.theme.bg("selectedBg", paddedLine);
-      if (cell.tone === "added" || cell.tone === "removed") return applyLineBackground(this.theme, paddedLine, cell.tone);
-      return paddedLine;
-    });
+    const gutter = `${gutterLine} ${gutterSign} `;
+    const code = this.getCachedHighlightedCode(cell.tone, cell.text, language);
+    const lines = this.getCachedRenderedDiffLines(width, this.state.wrapLines, gutter, cell.tone, code, selected);
+    const note = this.lineNote(fileId, cell.side, cell.lineNumber, width, width < 36 ? 0 : digits + 3);
+    return note.length ? [...lines, ...note.map(line => padLine(line, width))] : lines;
   }
 
-  private renderSideBySideDiff(diff: StructuredDiff, width: number, fileId: string, language: string | undefined, selectedTarget: ReviewLineTarget | null): { lines: string[]; selectedIndex: number } {
-    const innerWidth = Math.max(1, width - 2);
+  private renderSideBySideDiff(diff: StructuredDiff, width: number, fileId: string, language: string | undefined, selectedTarget: ReviewLineTarget | null, digits: number) {
+    const innerWidth = width;
     const separator = this.theme.fg("borderMuted", " │ ");
     const separatorWidth = visibleWidth(separator);
     const oldWidth = Math.max(8, Math.floor((innerWidth - separatorWidth) / 2));
@@ -2161,6 +2167,7 @@ class ReviewApp {
     const rows = buildSideBySideDisplayRows(diff);
     const lines: string[] = [];
     let selectedIndex = 0;
+    let selectedEnd = 0;
 
     const oldHeaderActive = selectedTarget?.side === "deleted";
     const newHeaderActive = selectedTarget?.side === "added";
@@ -2184,31 +2191,41 @@ class ReviewApp {
         && row.newCell.lineNumber <= selectedRange.endLine;
       const oldCurrent = row.oldCell != null && selectedTarget?.side === row.oldCell.side && selectedTarget.line === row.oldCell.lineNumber;
       const newCurrent = row.newCell != null && selectedTarget?.side === row.newCell.side && selectedTarget.line === row.newCell.lineNumber;
-      const oldLines = this.renderSideBySideCellLines(row.oldCell, oldWidth, language, oldSelected, fileId);
-      const newLines = this.renderSideBySideCellLines(row.newCell, newWidth, language, newSelected, fileId);
+      const oldLines = this.renderCell(row.oldCell, oldWidth, language, oldSelected, fileId, digits);
+      const newLines = this.renderCell(row.newCell, newWidth, language, newSelected, fileId, digits);
       const rowStart = lines.length;
       const rowHeight = Math.max(oldLines.length, newLines.length);
       for (let index = 0; index < rowHeight; index += 1) {
         lines.push(`${oldLines[index] ?? " ".repeat(oldWidth)}${separator}${newLines[index] ?? " ".repeat(newWidth)}`);
       }
-      if (oldCurrent || newCurrent) selectedIndex = rowStart;
+      const edit = this.editTarget;
+      const active = edit?.kind === "line"
+        ? (edit.side === "deleted" ? row.oldCell : row.newCell)?.lineNumber === edit.endLine
+        : oldCurrent || newCurrent;
+      if (active) {
+        selectedIndex = rowStart;
+        selectedEnd = lines.length - 1;
+      }
     }
 
-    return { lines, selectedIndex };
+    return { lines, selectedIndex, selectedEnd };
   }
 
   private renderDiff(width: number, height: number): string[] {
     const file = this.activeFile();
-    const lines: string[] = [];
-    if (file == null) {
-      lines.push(this.theme.fg("warning", "No file selected."));
-      return renderBox("Diff", width, height, this.theme, lines, this.state.focus === "diff");
+    const scope = this.state.activeScope;
+    const stats = file ? getChangeCountLabel(this.theme, file, scope) : "";
+    const pathWidth = Math.max(1, width - visibleWidth(stats));
+    const path = file ? shortenNavigatorPath(getScopeDisplayPath(file, scope), pathWidth) : "No file selected.";
+    const lines = this.columnHeader(padLine(path, pathWidth) + stats, width, this.state.focus === "diff");
+    if (!file) return lines;
+    const entry = this.getEntry(file.id, scope);
+    const edit = this.editTarget;
+    const fileNote = edit?.kind === "file" ? edit : getFileComment(this.state, file.id, scope);
+    if (fileNote) {
+      const note = this.inlineNote(width, "FILE", fileNote.intent, "body" in fileNote ? fileNote.body : "", edit?.kind === "file");
+      lines.push(...note.slice(0, edit?.kind === "file" ? height - 2 : Math.min(3, height - 3)));
     }
-
-    const entry = this.getEntry(file.id, this.state.activeScope);
-    lines.push(this.theme.fg("muted", getScopeDisplayPath(file, this.state.activeScope)));
-    lines.push(this.theme.fg("dim", `${formatScopeLabel(this.state.activeScope)} • view ${formatDiffViewModeLabel(this.diffViewMode)} • wrap ${this.state.wrapLines ? "on" : "off"}${this.state.activeScope === "all-files" ? "" : ` • unchanged ${this.state.hideUnchanged ? "hidden" : "shown"}`}`));
-    lines.push("");
 
     const submodule = getSubmoduleInfo(file, this.state.activeScope);
     if (submodule != null) {
@@ -2224,7 +2241,7 @@ class ReviewApp {
       }
       lines.push(this.theme.fg("dim", "Press l to comment on the submodule pointer change."));
       if (this.frameStack.length > 0) lines.push(this.theme.fg("dim", `Press ${GO_BACK_SHORTCUT} to return to the parent review.`));
-      return renderBox("Diff", width, height, this.theme, lines, this.state.focus === "diff");
+      return lines;
     }
 
     const comparison = getScopeComparison(file, this.state.activeScope);
@@ -2239,17 +2256,17 @@ class ReviewApp {
       }
       lines.push("");
       lines.push(this.theme.fg("dim", "Press l to add a file-level comment."));
-      return renderBox("Diff", width, height, this.theme, lines, this.state.focus === "diff");
+      return lines;
     }
 
     if (entry == null || entry.status === "loading") {
       lines.push(this.theme.fg("muted", "Loading file contents…"));
-      return renderBox("Diff", width, height, this.theme, lines, this.state.focus === "diff");
+      return lines;
     }
     if (entry.status === "error") {
       lines.push(this.theme.fg("error", "Could not load file contents."));
       lines.push(this.theme.fg("muted", entry.error));
-      return renderBox("Diff", width, height, this.theme, lines, this.state.focus === "diff");
+      return lines;
     }
 
     const diff = this.getDisplayDiff(file.id, this.state.activeScope)!;
@@ -2257,74 +2274,47 @@ class ReviewApp {
     const language = detectPiLanguage(file.path);
     this.state = clampSelectedLineTarget(this.state, file.id, this.state.activeScope, visibleTargets);
     const selectedTarget = getSelectedLineTarget(this.state, file.id, this.state.activeScope);
-    lines[1] = this.theme.fg("dim", `${formatScopeLabel(this.state.activeScope)} • view ${formatDiffViewModeLabel(this.diffViewMode)} • ${formatSelectedLineTargetLabel(selectedTarget)} • wrap ${this.state.wrapLines ? "on" : "off"}${this.state.activeScope === "all-files" ? "" : ` • unchanged ${this.state.hideUnchanged ? "hidden" : "shown"}`}`);
+    const digits = String(diff.rows.reduce((max, row) => Math.max(max, row.oldLineNumber ?? 0, row.newLineNumber ?? 0), 0)).length;
     let rendered: string[];
     let selectedIndex = 0;
+    let selectedEnd = 0;
 
     if (this.diffViewMode === "side-by-side") {
-      const sideBySide = this.renderSideBySideDiff(diff, width, file.id, language, selectedTarget);
-      rendered = sideBySide.lines;
-      selectedIndex = sideBySide.selectedIndex;
+      ({ lines: rendered, selectedIndex, selectedEnd } = this.renderSideBySideDiff(diff, width, file.id, language, selectedTarget, digits));
     } else {
       const displayRows = buildDisplayRows(diff);
       rendered = [];
 
+      const range = selectedTarget && getLineTargetRange(selectedTarget);
       for (const row of displayRows) {
-      const selectedRange = selectedTarget == null ? null : getLineTargetRange(selectedTarget);
-      const selectedSide = selectedTarget?.side ?? null;
-      const isCurrentTarget = row.commentLineNumber != null
-        && row.commentSide != null
-        && selectedTarget?.line === row.commentLineNumber
-        && selectedSide === row.commentSide;
-      const isSelected = row.commentLineNumber != null
-        && row.commentSide != null
-        && selectedRange != null
-        && selectedSide === row.commentSide
-        && selectedRange.startLine <= row.commentLineNumber
-        && row.commentLineNumber <= selectedRange.endLine;
-      const lineComment = row.commentLineNumber != null && row.commentSide != null
-        ? getLineComment(this.state, file.id, this.state.activeScope, row.commentSide, row.commentLineNumber)
-        : undefined;
-
-      let contentText: string;
-      let tone: DiffTone = "context";
-      if (row.kind === "gap") {
-        contentText = this.theme.fg("muted", centerText(row.codeText, Math.max(row.codeText.length + 2, 10)));
-      } else {
-        tone = row.kind === "added" ? "added" : row.kind === "removed" ? "removed" : "context";
-        const lineLabel = row.displayLineNumber == null ? "    " : String(row.displayLineNumber).padStart(4, " ");
-        const gutterLine = this.theme.fg("borderMuted", lineLabel);
-        const gutterSign = row.sign === "+"
-          ? this.theme.fg("success", row.sign)
-          : row.sign === "-"
-            ? this.theme.fg("error", row.sign)
-            : this.theme.fg("toolDiffContext", row.sign);
-        const commentIndicator = lineComment == null
-          ? " "
-          : lineComment.intent === "fix"
-            ? this.theme.fg("success", "●")
-            : this.theme.fg("warning", "◆");
-        const highlightedCode = this.getCachedHighlightedCode(tone, row.codeText, language);
-        contentText = `${gutterLine} ${gutterSign} ${commentIndicator} ${highlightedCode}`;
-      }
-
-      const renderedLines = this.getCachedRenderedDiffLines(width, this.state.wrapLines, row.kind, tone, contentText, isSelected);
-        if (isCurrentTarget) selectedIndex = rendered.length;
-        rendered.push(...renderedLines);
+        if (row.kind === "gap") {
+          rendered.push(this.theme.fg("muted", centerText(row.codeText, width)));
+          continue;
+        }
+        const { commentSide: side, commentLineNumber: line } = row;
+        if (side == null || line == null) continue;
+        const selected = side === selectedTarget?.side && range != null && line >= range.startLine && line <= range.endLine;
+        const start = rendered.length;
+        rendered.push(...this.renderCell({ side, lineNumber: line, text: row.codeText, sign: row.sign, tone: row.kind }, width, language, selected, file.id, digits));
+        if (edit?.kind === "line" ? side === edit.side && line === edit.endLine : selected && line === selectedTarget?.line) {
+          selectedIndex = start;
+          selectedEnd = rendered.length - 1;
+        }
       }
     }
 
-    const maxBody = Math.max(1, height - 5);
+    const maxBody = Math.max(1, height - lines.length);
     this.diffPageSize = maxBody;
-    if (selectedIndex < this.diffScroll) this.diffScroll = selectedIndex;
-    if (selectedIndex >= this.diffScroll + maxBody) this.diffScroll = selectedIndex - maxBody + 1;
+    const bottom = edit?.kind === "line" ? selectedEnd : Math.min(selectedEnd, selectedIndex + maxBody - 1);
+    this.diffScroll = Math.max(0, bottom - maxBody + 1, Math.min(this.diffScroll, selectedIndex, rendered.length - maxBody));
     lines.push(...rendered.slice(this.diffScroll, this.diffScroll + maxBody));
-
-    return renderBox(`Diff ${diff.hunks.length > 0 ? `(${diff.hunks.length} hunk${diff.hunks.length === 1 ? "" : "s"})` : ""}`.trim(), width, height, this.theme, lines, this.state.focus === "diff");
+    return lines;
   }
 
   private renderHelpPanel(width: number, height: number): string[] {
-    return renderBox("Help", width, height, this.theme, buildHelpPanelLines(this.theme, width, this.getAvailableShortcuts(), getShortcutConfigPath()), true);
+    const lines = buildHelpPanelLines(this.theme, width, this.getAvailableShortcuts(), getShortcutConfigPath());
+    this.helpScroll = Math.min(this.helpScroll, Math.max(0, lines.length - height + 2));
+    return renderBox("Help · ↑↓ scroll · Esc close", width, height, this.theme, lines.slice(this.helpScroll), true);
   }
 
   private renderCancelConfirmation(): string[] {
@@ -2335,7 +2325,7 @@ class ReviewApp {
       "",
       this.theme.fg("muted", "d discard review"),
       this.theme.fg("muted", "Enter keep reviewing"),
-      this.theme.fg("muted", "Esc keep reviewing • Ctrl+C keep reviewing"),
+      this.theme.fg("muted", "Esc keep reviewing · Ctrl+C keep reviewing"),
     ];
     return renderBox("Discard review", 50, 7, this.theme, lines, true)
       .map((line) => this.theme.bg("toolPendingBg", line));
@@ -2388,44 +2378,14 @@ class ReviewApp {
       return this.renderHelpPanel(width, height);
     }
 
-    if (this.editTarget != null) {
-      lines.push(this.theme.fg("muted", this.editTarget.kind === "all"
-        ? "All note"
-        : this.editTarget.kind === "file"
-          ? "File comment"
-          : `${formatLineSideLabel(this.editTarget.side)} line ${formatLineRangeLabel(this.editTarget.startLine, this.editTarget.endLine)}`));
-      lines.push(`${getIntentBadge(this.theme, this.editTarget.intent)} ${this.theme.fg("dim", "Tab toggle")}`);
-      lines.push(this.theme.fg("dim", "Enter save • Shift+Enter newline"));
-      lines.push(this.theme.fg("dim", "Esc cancel"));
-      lines.push("");
-      const editorLines = this.editor.render(Math.max(10, width - 4));
-      lines.push(...editorLines.map((line) => ` ${line}`));
-      return renderBox("Edit comment", width, height, this.theme, lines, true);
-    }
-
-    lines.push(this.theme.fg("muted", `${this.state.draft.comments.length} scoped comment${this.state.draft.comments.length === 1 ? "" : "s"}`));
-    lines.push(this.theme.fg("dim", this.state.draft.allComment ? `all note set • ${formatIntentLabel(this.state.draft.allIntent).toLowerCase()}` : "all note: none"));
-    lines.push("");
-
-    if (file != null) {
-      const fileComment = getFileComment(this.state, file.id, this.state.activeScope);
-      const selectedTarget = getSelectedLineTarget(this.state, file.id, this.state.activeScope);
-      const lineComment = selectedTarget == null
-        ? undefined
-        : getLineComment(this.state, file.id, this.state.activeScope, selectedTarget.side, selectedTarget.line);
-      lines.push(this.theme.fg("muted", `file: ${fileComment ? "commented" : "none"}`));
-      lines.push(this.theme.fg("muted", selectedTarget == null
-        ? "line —: none"
-        : `${formatLineSideLabel(selectedTarget.side).toLowerCase()} ${formatLineRangeLabel(getLineTargetRange(selectedTarget).startLine, getLineTargetRange(selectedTarget).endLine)}: ${lineComment ? "commented" : "none"}`));
-      lines.push("");
-    }
+    lines.push(this.theme.fg("dim", "Enter edit · d delete · Esc close"));
 
     if (items.length === 0) {
       lines.push(...buildCommentPanelEmptyStateLines(this.theme, width));
       return renderBox("Comments", width, height, this.theme, lines, this.state.focus === "comments");
     }
 
-    const maxBody = Math.max(1, height - 5);
+    const maxBody = Math.max(1, height - 3);
     this.commentsPageSize = maxBody;
     const activeIndex = Math.max(0, this.state.selectedCommentIndex);
     if (activeIndex < this.commentsScroll) this.commentsScroll = activeIndex;
@@ -2436,15 +2396,9 @@ class ReviewApp {
       const selected = absoluteIndex === activeIndex;
       const prefix = selected ? this.theme.fg("accent", "› ") : "  ";
       const label = getPanelItemLabel(this.theme, item);
-      pushWrappedAnsiText(lines, selected ? this.theme.fg("accent", label) : label, contentWidth, prefix);
       const body = item.kind === "all" ? item.body : item.comment.body;
-      for (const line of buildCommentPanelTextLines(this.theme, width, body, "muted", "   ", 3)) {
-        lines.push(line);
-      }
-      if (item.kind === "comment" && item.comment.side !== "file") {
-        pushWrappedText(lines, this.theme, `${getScopeDisplayPath(file, this.state.activeScope)}:${formatLineRangeLabel(item.comment.startLine ?? 0, item.comment.endLine ?? item.comment.startLine ?? 0)} (${item.comment.side})`, contentWidth, "dim", "   ");
-      }
-      lines.push("");
+      const text = truncateToWidth(`${prefix}${label}  ${body.replace(/\s+/g, " ")}`, contentWidth, "…", true);
+      lines.push(selected ? this.theme.bg("selectedBg", text) : text);
     }
 
     return renderBox("Comments", width, height, this.theme, lines, this.state.focus === "comments");
@@ -2452,36 +2406,32 @@ class ReviewApp {
 
   render(width: number): string[] {
     this.lastWidth = Math.max(40, width);
-    const terminalRows = this.tui?.terminal?.rows ?? 28;
-    const totalHeight = Math.max(20, terminalRows - 4);
+    const totalHeight = this.tui?.terminal?.rows ?? 28;
+    if (!this.confirmCancel && (this.shortcutMode || this.helpMode || this.state.focus === "comments")) {
+      return this.renderComments(this.lastWidth, totalHeight);
+    }
     const frameColor = "accent" as const;
     const frameInnerWidth = Math.max(20, this.lastWidth - 2 - MODAL_INNER_PADDING_X * 2);
     const frameInnerHeight = Math.max(10, totalHeight - 2 - MODAL_INNER_PADDING_Y * 2);
 
-    const stackPanes = shouldStackPanes(frameInnerWidth);
-    const headerLineCount = this.frameStack.length > 0 ? 2 : 1;
-    const bodyHeight = Math.max(stackPanes && !this.commentsHidden ? 9 : 6, frameInnerHeight - headerLineCount - 4);
-    const terminalCols = this.tui?.terminal?.columns ?? this.lastWidth;
-    const overlayOriginCol = Math.max(0, Math.floor((terminalCols - this.lastWidth) / 2));
-    const overlayOriginRow = Math.max(0, Math.floor((terminalRows - totalHeight) / 2));
-    const bodyTop = overlayOriginRow + 1 + MODAL_INNER_PADDING_Y + headerLineCount;
-    const contentLeft = overlayOriginCol + 1 + MODAL_INNER_PADDING_X;
+    const { navigatorWidth, diffWidth } = getPaneLayout(this.lastWidth, this.state.focus === "navigator" && !this.editTarget);
+    const contentLeft = 1 + MODAL_INNER_PADDING_X;
 
-    const layoutStatus = stackPanes ? "stacked layout • " : "";
-    const promptStatus = this.shortcutMode
-      ? "Template shortcuts • choose from the comments panel • Esc cancel"
-      : this.helpMode
-        ? "Help open • ? toggle • Esc close"
-        : this.message ?? (this.searchMode
-          ? `Search: ${this.searchBuffer}`
-          : this.editTarget != null
-            ? `Editing ${formatIntentLabel(this.editTarget.intent).toLowerCase()} comment`
-            : `${formatFocusStatus(this.state.focus)} • ${layoutStatus}Tab focus • / search • t templates • v diff view • ? help • 1/2/3 scopes • h ${this.commentsHidden ? "show" : "hide"} comments • o open in $EDITOR • s submit${this.frameStack.length > 0 ? ` • ${GO_BACK_SHORTCUT} return` : ""} • Esc exit • Ctrl+C exit`);
+    const fileId = this.state.activeFileId;
+    const target = fileId && getSelectedLineTarget(this.state, fileId, this.state.activeScope);
+    const hasNote = fileId && target && getLineComment(this.state, fileId, this.state.activeScope, target.side, target.line);
+    const promptStatus = this.editTarget ? "Tab intent · Enter save · Esc cancel · Shift+Enter newline"
+      : this.searchMode ? `Search: ${this.searchBuffer}`
+      : this.message ?? (this.state.focus === "navigator"
+        ? "Tab focus · Enter open · a all · l file · / search · ? help · s submit · Esc exit · m comments"
+        : hasNote ? "Tab focus · e edit · x delete · a all · l file · ? help · s submit · [ ] comments"
+        : "Tab focus · f fix · d discuss · a all · l file · ? help · s submit · t templates · m comments");
 
     const scopeTabs = SEARCHABLE_SCOPES.map((scope, index) => {
       const active = this.state.activeScope === scope;
       const count = getScopedFiles(this.files, scope).length;
-      const text = `${index + 1}:${formatScopeLabel(scope)}(${count})`;
+      const label = frameInnerWidth < 60 ? ["Diff", "Last", "All"][index] : formatScopeLabel(scope);
+      const text = frameInnerWidth < 46 ? `${index + 1}:${label}` : `${index + 1} ${label} (${count})`;
       return active ? this.theme.bg("selectedBg", this.theme.fg("text", ` ${text} `)) : this.theme.fg("muted", ` ${text} `);
     }).join(" ");
 
@@ -2493,50 +2443,36 @@ class ReviewApp {
         ]
       : [truncateToWidth(scopeTabs, frameInnerWidth, "", false)];
 
-    const body: string[] = [];
-
-    if (stackPanes) {
-      const { navigatorHeight, diffHeight, commentsHeight } = getStackedPaneLayout(bodyHeight, this.commentsHidden);
-      const paneLeft = contentLeft;
-      const paneRight = contentLeft + frameInnerWidth - 1;
-      const navigatorTop = bodyTop;
-      const diffTop = navigatorTop + navigatorHeight;
-      const commentsTop = diffTop + diffHeight;
-      this.mousePaneLayout = {
-        navigator: { top: navigatorTop, bottom: navigatorTop + navigatorHeight - 1, left: paneLeft, right: paneRight },
-        diff: { top: diffTop, bottom: diffTop + diffHeight - 1, left: paneLeft, right: paneRight },
-        comments: this.commentsHidden ? null : { top: commentsTop, bottom: commentsTop + commentsHeight - 1, left: paneLeft, right: paneRight },
-      };
-
-      body.push(...this.renderNavigator(frameInnerWidth, navigatorHeight));
-      body.push(...this.renderDiff(frameInnerWidth, diffHeight));
-      if (!this.commentsHidden) body.push(...this.renderComments(frameInnerWidth, commentsHeight));
-    } else {
-      const { navigatorWidth, diffWidth, commentsWidth } = getPaneLayout(frameInnerWidth, this.commentsHidden);
-      const diffLeft = contentLeft + navigatorWidth + 1;
-      const commentsLeft = this.commentsHidden ? null : diffLeft + diffWidth + 1;
-      this.mousePaneLayout = {
-        navigator: { top: bodyTop, bottom: bodyTop + bodyHeight - 1, left: contentLeft, right: contentLeft + navigatorWidth - 1 },
-        diff: { top: bodyTop, bottom: bodyTop + bodyHeight - 1, left: diffLeft, right: diffLeft + diffWidth - 1 },
-        comments: commentsLeft == null ? null : { top: bodyTop, bottom: bodyTop + bodyHeight - 1, left: commentsLeft, right: commentsLeft + commentsWidth - 1 },
-      };
-
-      const navigator = this.renderNavigator(navigatorWidth, bodyHeight);
-      const diff = this.renderDiff(diffWidth, bodyHeight);
-      const comments = this.commentsHidden ? [] : this.renderComments(commentsWidth, bodyHeight);
-
-      for (let i = 0; i < bodyHeight; i += 1) {
-        body.push(this.commentsHidden
-          ? `${navigator[i] ?? ""} ${diff[i] ?? ""}`
-          : `${navigator[i] ?? ""} ${diff[i] ?? ""} ${comments[i] ?? ""}`);
-      }
+    const count = this.getAggregateDraftCommentCount();
+    const summary = ` ${count} comment${count === 1 ? "" : "s"}`;
+    if (count && visibleWidth(scopeTabs + summary) <= frameInnerWidth) {
+      headerLines[headerLines.length - 1] = padLine(scopeTabs, frameInnerWidth - summary.length) + this.theme.fg("muted", summary);
     }
+    const all = this.editTarget?.kind === "all" ? this.editTarget : null;
+    if (all || this.state.draft.allComment) {
+      const note = this.inlineNote(frameInnerWidth, "ALL", all?.intent ?? this.state.draft.allIntent, this.state.draft.allComment, !!all);
+      headerLines.push(...note.slice(0, all ? frameInnerHeight - 6 : 1));
+    }
+    const bodyHeight = frameInnerHeight - headerLines.length - 1;
+    const top = 1 + headerLines.length;
+    const bottom = top + bodyHeight - 1;
+    const separator = navigatorWidth && diffWidth ? this.theme.fg("borderMuted", " │ ") : "";
+    const left = contentLeft + navigatorWidth + visibleWidth(separator);
+    this.mousePaneLayout = {
+      navigator: { top, bottom, left: contentLeft, right: contentLeft + navigatorWidth - 1 },
+      diff: { top, bottom, left, right: left + diffWidth - 1 },
+      comments: null,
+    };
+    const files = navigatorWidth ? this.renderNavigator(navigatorWidth, bodyHeight) : [];
+    const diff = diffWidth ? this.renderDiff(diffWidth, bodyHeight) : [];
+    const body = Array.from({ length: bodyHeight }, (_, i) =>
+      padLine(files[i] ?? "", navigatorWidth) + separator + padLine(diff[i] ?? "", diffWidth));
 
     const footer = buildFooterLines(this.theme, promptStatus, frameInnerWidth);
 
     const rendered = renderOuterFrame(this.lastWidth, totalHeight, this.theme, "slopchop", [...headerLines, ...body, ...footer], frameColor);
-    if (!this.confirmCancel) return rendered;
-    return renderCenteredOverlay(rendered, this.renderCancelConfirmation(), this.lastWidth, totalHeight);
+    if (this.confirmCancel) return renderCenteredOverlay(rendered, this.renderCancelConfirmation(), this.lastWidth, totalHeight);
+    return rendered;
   }
 }
 
@@ -2553,7 +2489,7 @@ export async function runReviewApp(
         width: "100%",
         maxHeight: "100%",
         minWidth: 40,
-        margin: 1,
+        margin: 0,
       },
     },
   );

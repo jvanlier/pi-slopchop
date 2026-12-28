@@ -35,6 +35,10 @@ function makeFile(path: string, flags?: Partial<ReviewFile>): ReviewFile {
 }
 
 describe("review state", () => {
+  it("starts with line wrapping enabled", () => {
+    expect(createInitialReviewState([makeFile("src/a.ts")]).wrapLines).toBe(true);
+  });
+
   it("picks git diff as the default scope when available", () => {
     expect(getDefaultScope([
       makeFile("src/a.ts", { inGitDiff: true }),
