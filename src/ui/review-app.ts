@@ -943,7 +943,7 @@ export class ReviewApp {
     const wrapped = wrapAnsiText(contentText, Math.max(1, width - indent), wrapLines);
     const rendered = wrapped.map((line, i) => {
       const paddedLine = padLine((i ? " ".repeat(indent) : gutter) + line, width);
-      if (isSelected) return this.theme.bg("selectedBg", paddedLine);
+      if (isSelected) return this.theme.bg("customMessageBg", paddedLine);
       return applyLineBackground(this.theme, paddedLine, tone);
     });
 
@@ -2144,7 +2144,7 @@ export class ReviewApp {
   private renderCell(cell: SideBySideCell | null, width: number, language: string | undefined, selected: boolean, fileId: string, digits: number): string[] {
     if (cell == null) return [" ".repeat(width)];
     const lineLabel = String(cell.lineNumber).padStart(digits);
-    const gutterLine = this.theme.fg("borderMuted", lineLabel);
+    const gutterLine = this.theme.fg(selected ? "text" : "borderMuted", lineLabel);
     const gutterSign = cell.sign === "+"
       ? this.theme.fg("success", cell.sign)
       : cell.sign === "-"

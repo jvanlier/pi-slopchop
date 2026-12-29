@@ -130,7 +130,18 @@ describe("pane layout", () => {
   });
 
   it("edits inline and keeps comments attached while switching widths and views", async () => {
-    const app = new ReviewApp({ terminal: { rows: 26, write() {} } }, plainTheme as any, () => {}, {
+    const theme = {
+      ...plainTheme,
+      fg(color: string, text: string) {
+        return color === "text" ? `\x1b[37m${text}\x1b[39m` : text;
+      },
+      bg(color: string, text: string) {
+        if (color === "customMessageBg") return `\x1b[44m${text}\x1b[49m`;
+        if (color === "toolSuccessBg") return `\x1b[42m${text}\x1b[49m`;
+        return text;
+      },
+    };
+    const app = new ReviewApp({ terminal: { rows: 26, write() {} } }, theme as any, () => {}, {
       files: [makeFile("test-file.md", { inGitDiff: true })], repoRoot: ".", commentShortcuts: [], notify() {},
       loadFileContents: async () => ({ originalContent: "", modifiedContent: "first\nsecond\nthird\n" }),
       loadSubmoduleReviewData: async () => ({ repoRoot: ".", files: [] }),
@@ -142,7 +153,9 @@ describe("pane layout", () => {
       expect(lines.every(line => visibleWidth(line) === width)).toBe(true);
       return lines.join("\n");
     };
-    expect(screen()).toContain("1 + first");
+    const initialScreen = screen();
+    expect(initialScreen).toMatch(/\x1b\[44m\x1b\[37m1\x1b\[39m \+ first +\x1b\[49m/);
+    expect(initialScreen).toContain("\x1b[42m2 + second");
     expect(screen(60)).not.toContain("first");
     expect(screen(60)).toContain("Tab focus · Enter open · a all");
     app.handleInput("\t");
@@ -158,7 +171,7 @@ describe("pane layout", () => {
     expect(comments).not.toContain("slopchop");
     expect(comments).not.toContain("Files (1)");
     app.handleInput("\x1b");
-    expect(screen(120)).toContain("1 + first");
+    expect(screen(120)).toContain(" + first");
     app.handleInput("?");
     const help = screen(120);
     expect(help).toContain("Help · ↑↓ scroll");
