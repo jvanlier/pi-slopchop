@@ -456,7 +456,8 @@ const HELP_KEY_SECTIONS = [
       "diff: ↑↓/j/k lines",
       "Shift+↑↓ extend range",
       "←/→ choose side in side-by-side view",
-      "Ctrl+d/u half-page · gg/G top/bottom",
+      "PgDn/PgUp full-page · Ctrl+d/u half-page",
+      "gg/G top/bottom",
       "n/p next/previous hunk",
       "t templates · o open in $EDITOR",
       "f fix line · d/c discuss line",
@@ -2006,6 +2007,14 @@ export class ReviewApp {
         if (matchesKey(data, Key.right)) {
           if (this.selectSideBySidePair("added")) return;
           if (this.drillIntoSelectedSubmodule()) return;
+        }
+        if (matchesKey(data, Key.pageDown)) {
+          this.moveDiffSelection(this.diffPageSize);
+          return;
+        }
+        if (matchesKey(data, Key.pageUp)) {
+          this.moveDiffSelection(-this.diffPageSize);
+          return;
         }
         if (matchesKey(data, Key.ctrl("d"))) {
           this.moveDiffSelection(getHalfPageStep(this.diffPageSize));
