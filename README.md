@@ -247,6 +247,7 @@ Side-by-side diff view keeps review in one Diff panel. The left column shows del
 - `Tab` — toggle `FIX` / `DISCUSS`
 - `Enter` — save
 - `Shift+Enter` — newline
+- `Ctrl+G` (Pi’s external-editor shortcut) — edit the draft in `$VISUAL` or `$EDITOR`, then return to the inline editor
 - `Esc` — cancel editor
 
 ### Template shortcut mode

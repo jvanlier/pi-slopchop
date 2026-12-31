@@ -1,5 +1,5 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildStructuredDiff } from "../diff.js";
 import type { DiffReviewComment, ReviewFile, ReviewState } from "../types.js";
 import { buildCommentPanelEmptyStateLines, buildCommentPanelTextLines, buildDisplayRows, buildEditorLaunchCommand, buildFooterLines, buildHelpPanelLines, buildSideBySideDisplayRows, formatFocusStatus, formatPaneTitle, formatSelectedLineTargetLabel, getCancelAction, getDraftCommentCount, getEditorLineForTarget, getHalfPageStep, getPaneLayout, getRelatedFileMarker, getRelatedFilePaths, getSideBySidePairedLineTarget, parseMouseWheelInput, renderCenteredOverlay, ReviewApp } from "../ui/review-app.js";
@@ -127,6 +127,29 @@ describe("pane layout", () => {
     expect(getPaneLayout(160, false)).toEqual({ navigatorWidth: 27, diffWidth: 126 });
     expect(getPaneLayout(69, true)).toEqual({ navigatorWidth: 65, diffWidth: 0 });
     expect(getPaneLayout(69, false)).toEqual({ navigatorWidth: 0, diffWidth: 65 });
+  });
+
+  it.each([0, 1])("returns to the inline draft after the external editor exits with %i", async (code) => {
+    const start = vi.fn();
+    const stop = vi.fn();
+    const app = new ReviewApp({ start, stop, terminal: { rows: 26, write() {} } }, plainTheme as any, () => {}, {
+      files: [makeFile("test-file.md", { inGitDiff: true })], repoRoot: ".", commentShortcuts: [], notify() {},
+      loadFileContents: async () => ({ originalContent: "", modifiedContent: "first\n" }),
+      loadSubmoduleReviewData: async () => ({ repoRoot: ".", files: [] }),
+    });
+    vi.stubEnv("VISUAL", `sh -c 'test "$(cat "$1")" = "Original draft" || exit 2; printf "Edited draft\\n" > "$1"; exit ${code}' --`);
+    try {
+      app.handleInput("a");
+      for (const key of "Original draft") app.handleInput(key);
+      app.handleInput("\x07");
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      expect(stop).toHaveBeenCalledOnce();
+      const screen = app.render(120).join("\n");
+      expect(screen).toContain(code === 0 ? "Edited draft" : "Original draft");
+      expect(screen).toContain(code === 0 ? "Enter save" : "draft kept");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("edits inline and keeps comments attached while switching widths and views", async () => {
