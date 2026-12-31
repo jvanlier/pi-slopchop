@@ -213,6 +213,7 @@ Line comments and their editors appear under the code, once at the end of a rang
 - `↑↓` or `j/k` — move between selectable added/deleted lines
 - `Shift+↑↓` — extend the selection into a multiline range on the current side
 - `← / →` — choose the old/deleted or new/added side on replacement rows in side-by-side view
+- `Page Down` / `Page Up` — move down / up by one pane
 - `Ctrl+d` / `Ctrl+u` — move down / up by half a pane
 - `gg / G` — jump to the top / bottom
 - `n / p` — next / previous hunk
