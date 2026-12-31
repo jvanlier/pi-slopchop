@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Editor, type EditorTheme, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Editor, type EditorTheme, getKeybindings, Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { adjustStructuredDiffContext, buildStructuredDiff, type StructuredDiff, type StructuredDiffVisibleItem } from "../diff.js";
 import {
   clampSelectedLineTarget,
@@ -109,6 +111,11 @@ function formatFrameLabel(repoRoot: string): string {
 
 function namespaceReviewFileId(pathPrefix: string | undefined, fileId: string): string {
   return pathPrefix == null || pathPrefix.length === 0 ? fileId : `${pathPrefix}::${fileId}`;
+}
+
+function getExternalEditorKeys() {
+  const bindings = getKeybindings();
+  return bindings.getDefinition("app.editor.external") ? bindings.getKeys("app.editor.external") : [Key.ctrl("g")];
 }
 
 function shellQuote(value: string): string {
@@ -478,6 +485,7 @@ const HELP_KEY_SECTIONS = [
     lines: [
       "Tab toggle intent",
       "Enter save · Shift+Enter newline",
+      `${getExternalEditorKeys().join(" / ") || "Unbound"} external editor`,
       "Esc cancel",
     ],
   },
@@ -1460,6 +1468,47 @@ export class ReviewApp {
     this.editLineComment();
   }
 
+  private async editCommentExternally(): Promise<void> {
+    this.externalEditorOpen = true;
+    let directory: string | undefined;
+    let suspended = false;
+    try {
+      directory = await mkdtemp(join(tmpdir(), "slopchop-"));
+      const file = join(directory, "comment.md");
+      await writeFile(file, this.editor.getText(), { mode: 0o600 });
+      const command = process.env.VISUAL?.trim() || process.env.EDITOR?.trim() || "vi";
+      suspended = true;
+      this.suspendForExternalEditor();
+      const code = await runShellCommand(`${command} ${shellQuote(file)}`, this.repoRoot);
+      if (code !== 0) {
+        this.setMessage(`$EDITOR exited with code ${code ?? "unknown"}; draft kept.`);
+        return;
+      }
+      this.editor.setText(await readFile(file, "utf8"));
+    } catch (error) {
+      this.setMessage(`Could not edit comment: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {
+        this.setMessage(`Could not remove temporary comment directory: ${directory}`);
+      });
+      this.externalEditorOpen = false;
+      if (suspended) this.resumeFromExternalEditor();
+      else this.requestRender();
+    }
+  }
+
+  private suspendForExternalEditor(): void {
+    this.setMouseTracking(false);
+    this.tui.stop?.();
+    this.tui.terminal?.clearScreen?.();
+  }
+
+  private resumeFromExternalEditor(): void {
+    this.tui.start?.();
+    this.setMouseTracking(true);
+    this.tui.requestRender?.(true);
+  }
+
   private async openSelectedLineInEditor(): Promise<void> {
     if (this.externalEditorOpen) return;
 
@@ -1500,9 +1549,7 @@ export class ReviewApp {
     this.requestRender();
 
     try {
-      this.setMouseTracking(false);
-      if (typeof this.tui.stop === "function") this.tui.stop();
-      if (typeof this.tui.terminal?.clearScreen === "function") this.tui.terminal.clearScreen();
+      this.suspendForExternalEditor();
       const code = await runShellCommand(command, this.repoRoot);
       this.setMessage(code === 0 ? `Returned from $EDITOR at ${file.path}:${editorLine}.` : `$EDITOR exited with code ${code ?? "unknown"}.`);
     } catch (error) {
@@ -1512,9 +1559,7 @@ export class ReviewApp {
       this.externalEditorOpen = false;
       this.invalidateEntry(file.id, this.state.activeScope);
       void this.ensureActiveEntry();
-      if (typeof this.tui.start === "function") this.tui.start();
-      this.setMouseTracking(true);
-      if (typeof this.tui.requestRender === "function") this.tui.requestRender(true);
+      this.resumeFromExternalEditor();
     }
   }
 
@@ -1854,6 +1899,10 @@ export class ReviewApp {
     if (this.handleMouseWheel(data)) return;
 
     if (this.editTarget != null) {
+      if (getExternalEditorKeys().some(key => matchesKey(data, key))) {
+        void this.editCommentExternally();
+        return;
+      }
       if (matchesKey(data, Key.escape)) {
         this.cancelEditor();
         return;
@@ -2429,7 +2478,8 @@ export class ReviewApp {
     const fileId = this.state.activeFileId;
     const target = fileId && getSelectedLineTarget(this.state, fileId, this.state.activeScope);
     const hasNote = fileId && target && getLineComment(this.state, fileId, this.state.activeScope, target.side, target.line);
-    const promptStatus = this.editTarget ? "Tab intent · Enter save · Esc cancel · Shift+Enter newline"
+    const externalKey = getExternalEditorKeys()[0];
+    const promptStatus = this.editTarget ? this.message ?? `Tab intent · Enter save · Esc cancel${externalKey ? ` · ${externalKey} external editor` : ""} · Shift+Enter newline`
       : this.searchMode ? `Search: ${this.searchBuffer}`
       : this.message ?? (this.state.focus === "navigator"
         ? "Tab focus · Enter open · a all · l file · / search · ? help · s submit · Esc exit · m comments"
