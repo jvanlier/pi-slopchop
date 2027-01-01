@@ -71,7 +71,6 @@ interface ReviewFrame {
   state: ReviewState;
   cache: Map<string, LoadedEntry>;
   navigatorScroll: number;
-  diffScroll: number;
   commentsScroll: number;
   relatedFilterAnchorFileId: string | null;
   relatedFilterReturnFileId: string | null;
@@ -176,29 +175,29 @@ export function getPaneLayout(width: number, filesFocused: boolean) {
   return { navigatorWidth, diffWidth: inner - navigatorWidth - 3 };
 }
 
-export type MouseWheelDirection = "up" | "down";
-
-export interface MouseWheelEvent {
-  direction: MouseWheelDirection;
-  col: number;
-  row: number;
+// Use the subset of Pi's fullscreen mouse event we need, while supporting older Pi versions.
+interface ReviewMouseEvent {
+  type: string;
+  button: string;
+  x: number;
+  y: number;
+  wheelDelta?: number;
 }
 
-export function parseMouseWheelInput(data: string): MouseWheelEvent | null {
-  const match = data.match(/^\x1b\[<(\d+);(\d+);(\d+)[Mm]$/);
+function parseMouseInput(data: string): ReviewMouseEvent | null {
+  const match = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
   if (match == null) return null;
 
-  const button = Number.parseInt(match[1]!, 10);
-  if ((button & 64) === 0) return null;
-
-  const wheelButton = button & 3;
-  if (wheelButton !== 0 && wheelButton !== 1) return null;
-
-  return {
-    direction: wheelButton === 0 ? "up" : "down",
-    col: Number.parseInt(match[2]!, 10),
-    row: Number.parseInt(match[3]!, 10),
-  };
+  const code = Number(match[1]);
+  const x = Number(match[2]) - 1;
+  const y = Number(match[3]) - 1;
+  const button = (code & 3) === 0 ? "left" : "other";
+  if (code & 64) {
+    const wheel = code & 3;
+    return { type: "wheel", button, x, y, wheelDelta: wheel === 0 ? -1 : wheel === 1 ? 1 : 0 };
+  }
+  const type = match[4] === "m" ? "release" : (code & 32) !== 0 ? "drag" : "press";
+  return { type, button, x, y };
 }
 
 type PaneName = "navigator" | "diff" | "comments";
@@ -817,7 +816,6 @@ export class ReviewApp {
   private editor: Editor;
   private message: string | null = null;
   private navigatorScroll = 0;
-  private diffScroll = 0;
   private commentsScroll = 0;
   private navigatorPageSize = 1;
   private diffPageSize = 1;
@@ -826,6 +824,7 @@ export class ReviewApp {
   private relatedFilterReturnFileId: string | null = null;
   private mousePaneLayout: MousePaneLayout | null = null;
   private mouseTrackingEnabled = false;
+  private mouseDrag: { pane: PaneName; row: number } | null = null;
   private lastWidth = 120;
   private pendingVimSequence: "g" | null = null;
   private readonly previousHardwareCursor: boolean;
@@ -902,22 +901,21 @@ export class ReviewApp {
   }
 
   private setMouseTracking(enabled: boolean): void {
-    if (this.mouseTrackingEnabled === enabled) return;
+    // Fullscreen Pi owns terminal mouse modes and sends events to handleMouse.
+    if (this.tui.mode === "fullscreen" || this.mouseTrackingEnabled === enabled) return;
     this.mouseTrackingEnabled = enabled;
-    this.writeTerminal(enabled ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l");
+    this.writeTerminal(enabled ? "\x1b[?1002h\x1b[?1006h" : "\x1b[?1002l\x1b[?1006l");
   }
 
   private getPaneAtMousePosition(col: number, row: number): PaneName | null {
     const layout = this.mousePaneLayout;
     if (layout == null) return null;
 
-    const zeroCol = col - 1;
-    const zeroRow = row - 1;
     const contains = (bounds: MousePaneBounds | null): boolean => bounds != null
-      && zeroRow >= bounds.top
-      && zeroRow <= bounds.bottom
-      && zeroCol >= bounds.left
-      && zeroCol <= bounds.right;
+      && row >= bounds.top
+      && row <= bounds.bottom
+      && col >= bounds.left
+      && col <= bounds.right;
 
     if (contains(layout.navigator)) return "navigator";
     if (contains(layout.diff)) return "diff";
@@ -981,7 +979,6 @@ export class ReviewApp {
       state: this.state,
       cache: this.cache,
       navigatorScroll: this.navigatorScroll,
-      diffScroll: this.diffScroll,
       commentsScroll: this.commentsScroll,
       relatedFilterAnchorFileId: this.relatedFilterAnchorFileId,
       relatedFilterReturnFileId: this.relatedFilterReturnFileId,
@@ -994,7 +991,6 @@ export class ReviewApp {
     this.state = frame.state;
     this.cache = frame.cache;
     this.navigatorScroll = frame.navigatorScroll;
-    this.diffScroll = frame.diffScroll;
     this.commentsScroll = frame.commentsScroll;
     this.relatedFilterAnchorFileId = frame.relatedFilterAnchorFileId;
     this.relatedFilterReturnFileId = frame.relatedFilterReturnFileId;
@@ -1136,7 +1132,6 @@ export class ReviewApp {
       this.state = ensureActiveFile(createInitialReviewState(prefixedFiles), prefixedFiles);
       this.cache = new Map();
       this.navigatorScroll = 0;
-      this.diffScroll = 0;
       this.commentsScroll = 0;
       this.relatedFilterAnchorFileId = null;
       this.relatedFilterReturnFileId = null;
@@ -1262,7 +1257,6 @@ export class ReviewApp {
     this.relatedFilterAnchorFileId = null;
     this.relatedFilterReturnFileId = null;
     this.state = setScope(this.state, this.files, scope);
-    this.diffScroll = 0;
     this.navigatorScroll = 0;
     this.commentsScroll = 0;
     void this.ensureActiveEntry();
@@ -1818,32 +1812,42 @@ export class ReviewApp {
     this.requestRender();
   }
 
-  private handleMouseWheel(data: string): boolean {
-    const event = parseMouseWheelInput(data);
-    if (event == null) return false;
-
-    if (this.editTarget || this.helpMode || this.shortcutMode || this.confirmCancel) return true;
-    const pane = this.state.focus === "comments" ? "comments" : this.getPaneAtMousePosition(event.col, event.row);
-    if (pane == null) return true;
-
-    const delta = event.direction === "down" ? 1 : -1;
-    if (pane === "navigator") {
-      this.state = setFocus(this.state, "navigator");
-      this.moveNavigatorSelection(delta);
-      return true;
+  handleMouse(event: ReviewMouseEvent): { handled: true; render: false; capture?: true } | undefined {
+    const handled = { handled: true, render: false } as const;
+    if (event.type === "release") {
+      const wasDragging = this.mouseDrag != null;
+      this.mouseDrag = null;
+      return wasDragging ? handled : undefined;
     }
-    if (pane === "diff") {
-      this.state = setFocus(this.state, "diff");
-      this.moveDiffSelection(delta);
-      return true;
-    }
-    if (pane === "comments") {
-      this.state = setFocus(this.state, "comments");
-      this.moveCommentSelection(delta);
-      return true;
+    if (this.externalEditorOpen || this.editTarget || this.searchMode || this.helpMode || this.shortcutMode || this.confirmCancel) {
+      return event.type === "wheel" ? handled : undefined;
     }
 
-    return true;
+    if (event.type === "drag" && event.button === "left" && this.mouseDrag != null) {
+      const delta = this.mouseDrag.row - event.y;
+      this.mouseDrag.row = event.y;
+      this.scrollPane(this.mouseDrag.pane, delta);
+      return handled;
+    }
+
+    const pane = this.state.focus === "comments" ? "comments" : this.getPaneAtMousePosition(event.x, event.y);
+    if (event.type === "press" && event.button === "left" && pane != null) {
+      this.mouseDrag = { pane, row: event.y };
+      return { ...handled, capture: true };
+    }
+    if (event.type === "wheel") {
+      if (pane != null) this.scrollPane(pane, event.wheelDelta ?? 0);
+      return handled;
+    }
+    return undefined;
+  }
+
+  private scrollPane(pane: PaneName, delta: number): void {
+    if (delta === 0) return;
+    this.state = setFocus(this.state, pane);
+    if (pane === "navigator") this.moveNavigatorSelection(delta);
+    else if (pane === "diff") this.moveDiffSelection(delta);
+    else this.moveCommentSelection(delta);
   }
 
   private applyShortcutByKey(key: string): void {
@@ -1896,7 +1900,12 @@ export class ReviewApp {
   handleInput(data: string): void {
     if (this.externalEditorOpen) return;
     this.message = null;
-    if (this.handleMouseWheel(data)) return;
+    const mouseEvent = parseMouseInput(data);
+    if (mouseEvent != null) {
+      this.handleMouse(mouseEvent);
+      return;
+    }
+    this.mouseDrag = null;
 
     if (this.editTarget != null) {
       if (getExternalEditorKeys().some(key => matchesKey(data, key))) {
@@ -2364,8 +2373,12 @@ export class ReviewApp {
     const maxBody = Math.max(1, height - lines.length);
     this.diffPageSize = maxBody;
     const bottom = edit?.kind === "line" ? selectedEnd : Math.min(selectedEnd, selectedIndex + maxBody - 1);
-    this.diffScroll = Math.max(0, bottom - maxBody + 1, Math.min(this.diffScroll, selectedIndex, rendered.length - maxBody));
-    lines.push(...rendered.slice(this.diffScroll, this.diffScroll + maxBody));
+    const selectedHeight = bottom - selectedIndex + 1;
+    const centeredTop = selectedIndex - Math.floor((maxBody - selectedHeight) / 2);
+    const lastTop = Math.max(0, rendered.length - maxBody);
+    // Keep the bottom of the inline editor visible even when it cannot fit.
+    const top = Math.min(lastTop, Math.max(0, centeredTop, bottom - maxBody + 1));
+    lines.push(...rendered.slice(top, top + maxBody));
     return lines;
   }
 

@@ -180,12 +180,12 @@ That keeps pure discussion prompts strict, and avoids unnecessary instructions w
 
 Files appear on the left and the diff on the right. Below 70 columns, only the focused pane is visible: `Enter` opens the diff and `Esc` returns to Files. `Tab` switches panes at any width.
 
-Line comments and their editors appear under the code, once at the end of a range. File comments appear below the diff header and whole-review notes below the scope tabs. Long file and review notes show a preview; use `l` or `a` to open the full note. Moving through code skips comment rows.
+Line comments and their editors appear under the code, once at the end of a range. File comments appear below the diff header and whole-review notes below the scope tabs. Long file and review notes show a preview; use `l` or `a` to open the full note. Moving through code skips comment rows and keeps the selected line centered in the diff when there’s enough context above and below.
 
 #### Global
 
 - `1 / 2 / 3` — switch scope
-- mouse wheel — scroll the pane under the cursor
+- mouse wheel or swipe — scroll the pane under the pointer (your terminal must forward touch gestures as mouse input)
 - `Tab` / `Shift+Tab` — switch between Files and Diff
 - `/` — search files in the navigator
 - `?` — toggle help; scroll with `↑↓` or `j/k`
