@@ -2,7 +2,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { buildStructuredDiff } from "../diff.js";
 import type { DiffReviewComment, ReviewFile, ReviewState } from "../types.js";
-import { buildCommentPanelEmptyStateLines, buildCommentPanelTextLines, buildDisplayRows, buildEditorLaunchCommand, buildFooterLines, buildHelpPanelLines, buildSideBySideDisplayRows, formatFocusStatus, formatPaneTitle, formatSelectedLineTargetLabel, getCancelAction, getDraftCommentCount, getEditorLineForTarget, getHalfPageStep, getPaneLayout, getRelatedFileMarker, getRelatedFilePaths, getSideBySidePairedLineTarget, parseMouseWheelInput, renderCenteredOverlay, ReviewApp } from "../ui/review-app.js";
+import { buildCommentPanelEmptyStateLines, buildCommentPanelTextLines, buildDisplayRows, buildEditorLaunchCommand, buildFooterLines, buildHelpPanelLines, buildSideBySideDisplayRows, formatFocusStatus, formatPaneTitle, formatSelectedLineTargetLabel, getCancelAction, getDraftCommentCount, getEditorLineForTarget, getHalfPageStep, getPaneLayout, getRelatedFileMarker, getRelatedFilePaths, getSideBySidePairedLineTarget, renderCenteredOverlay, ReviewApp } from "../ui/review-app.js";
 
 function makeFile(path: string, flags?: Partial<ReviewFile>): ReviewFile {
   return {
@@ -240,14 +240,56 @@ describe("related navigator helpers", () => {
   });
 });
 
-describe("parseMouseWheelInput", () => {
-  it("parses SGR mouse wheel events", () => {
-    expect(parseMouseWheelInput("\x1b[<64;10;5M")).toEqual({ direction: "up", col: 10, row: 5 });
-    expect(parseMouseWheelInput("\x1b[<65;10;5M")).toEqual({ direction: "down", col: 10, row: 5 });
-  });
+describe("pointer scrolling", () => {
+  it.each(["regular", "fullscreen"])("centers the selected diff line when scrolling at phone width in %s Pi", async (mode) => {
+    const write = vi.fn();
+    const theme = {
+      ...plainTheme,
+      bg: (color: string, text: string) => color === "customMessageBg" ? `\x1b[44m${text}\x1b[49m` : text,
+    };
+    const app = new ReviewApp({ mode, terminal: { rows: 14, write } }, theme as any, () => {}, {
+      files: [makeFile("test-file.md", { inGitDiff: true })], repoRoot: ".", commentShortcuts: [], notify() {},
+      loadFileContents: async () => ({
+        originalContent: "",
+        modifiedContent: Array.from({ length: 30 }, (_, i) => `example line ${i + 1}\n`).join(""),
+      }),
+      loadSubmoduleReviewData: async () => ({ repoRoot: ".", files: [] }),
+    });
+    try {
+      const codeRows = () => app.render(45).filter(line => line.includes("example line"));
+      app.handleInput("\r");
+      await vi.waitFor(() => expect(codeRows()[0]).toMatch(/\x1b\[44m.*example line 1 +/));
+      expect(codeRows().at(-1)).toMatch(/example line 8 +/);
 
-  it("ignores non-wheel mouse events", () => {
-    expect(parseMouseWheelInput("\x1b[<0;10;5M")).toBeNull();
+      if (mode === "regular") {
+        expect(write).toHaveBeenCalledWith("\x1b[?1002h\x1b[?1006h");
+        app.handleInput("\x1b[<65;10;11M");
+        app.handleInput("\x1b[<0;10;11M");
+        app.handleInput("\x1b[<32;10;1M");
+        app.handleInput("\x1b[<0;10;1m");
+        app.handleInput("\x1b[<32;10;5M");
+      } else {
+        expect(write).not.toHaveBeenCalled();
+        app.handleMouse({ type: "wheel", button: "none", x: 9, y: 10, wheelDelta: 1 });
+        expect(app.handleMouse({ type: "press", button: "left", x: 9, y: 10 })?.capture).toBe(true);
+        app.handleMouse({ type: "drag", button: "left", x: 9, y: 0 });
+        app.handleMouse({ type: "release", button: "left", x: 9, y: 0 });
+        app.handleMouse({ type: "drag", button: "left", x: 9, y: 4 });
+      }
+      const centered = codeRows();
+      expect(centered[0]).toMatch(/example line 9 +/);
+      expect(centered[3]).toMatch(/\x1b\[44m.*example line 12 +/);
+      expect(centered.at(-1)).toMatch(/example line 16 +/);
+
+      app.handleInput("G");
+      const end = codeRows();
+      expect(end[0]).toMatch(/example line 23 +/);
+      expect(end.at(-1)).toMatch(/\x1b\[44m.*example line 30 +/);
+    } finally {
+      app.dispose();
+    }
+    if (mode === "regular") expect(write).toHaveBeenLastCalledWith("\x1b[?1002l\x1b[?1006l");
+    else expect(write).not.toHaveBeenCalled();
   });
 });
 
